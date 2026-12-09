@@ -1,0 +1,8 @@
+# Copy to .dev.vars (git-ignored). Never commit real keys.
+GEMINI_API_KEY=
+# Optional: Cloudflare AI Gateway base URL for Google AI Studio
+AI_GATEWAY_URL=
+# Recommended: random string mixed into hashed IPs used for quota keys
+IP_HASH_SALT=
+# Optional: override the global daily run cap (default 500)
+GLOBAL_DAILY_RUN_CAP=

@@ -1,0 +1,31 @@
+{
+  "name": "eventtrio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "EventTrio: three-agent AI event planner on Cloudflare Pages + D1",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.server.json --noEmit",
+    "test": "vitest run",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "db:migrate:local": "wrangler d1 migrations apply eventtrio-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply eventtrio-db --remote",
+    "build": "npm --prefix frontend run build",
+    "dev": "wrangler pages dev dist --port 8788",
+    "deploy": "npm run build && wrangler pages deploy dist"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "playwright-core": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.172.1"
+  }
+}

@@ -1,0 +1,13 @@
+name = "quorum-event-planner"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "./dist"
+
+[vars]
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "eventtrio-db"
+database_id = "f0eed4e8-8d93-497c-afeb-35c17f100fbe"
+migrations_dir = "migrations"
