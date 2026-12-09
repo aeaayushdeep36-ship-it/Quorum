@@ -328,11 +328,12 @@ export default function App() {
       } catch (err) {
         if (controller.signal.aborted || runTokenRef.current !== myToken) return;
         const message = describeError(err);
+        console.error('Live run failed', err);
         setWarRoomState((prev) => ({
           ...prev,
           isStreaming: false,
           activeAgent: null,
-          statusLabel: 'The live run stopped. Your inputs are kept, so you can retry.',
+          statusLabel: `The live run stopped: ${message} Your inputs are kept, so you can retry.`,
         }));
         setNotice(message);
       }

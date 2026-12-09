@@ -146,7 +146,7 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
 }
 
 const RATE_LIMIT_BACKOFF_MS = 2_500;
-const FIRST_ATTEMPT_TIMEOUT_MS = 25_000;
+const FIRST_ATTEMPT_TIMEOUT_MS = 40_000;
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {

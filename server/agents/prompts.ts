@@ -1,7 +1,6 @@
 import {
   BUDGET_CATEGORIES,
   CONTINGENCY_MIN_PERCENT,
-  MAX_TASKS,
   MIN_CHECKLIST_ITEMS,
 } from '../../shared/constants';
 import type { EventPlan, Issue, PlanInput, Task, TaskType } from '../../shared/schemas';

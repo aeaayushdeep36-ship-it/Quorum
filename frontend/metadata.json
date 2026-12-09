@@ -1,8 +1,0 @@
-{
-  "name": "EventTrio",
-  "description": "Three-agent AI event planner where Mastermind, Workhorse, and Devil's Advocate architect, build, audit, and verify realistic event plans live.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}
