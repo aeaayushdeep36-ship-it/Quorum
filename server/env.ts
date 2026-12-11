@@ -2,6 +2,9 @@ export interface Env {
   DB: D1Database;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  /** Optional Groq key: when set, Groq is the last-resort fallback if Gemini keeps failing. */
+  GROQ_API_KEY?: string;
+  GROQ_MODEL?: string;
   /** Optional Cloudflare AI Gateway base URL for Google AI Studio. */
   AI_GATEWAY_URL?: string;
   IP_HASH_SALT?: string;

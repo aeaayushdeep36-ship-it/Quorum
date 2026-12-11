@@ -6,6 +6,7 @@ import {
 } from '../../shared/constants';
 import type { Env } from '../env';
 import { AgentOutputError, LlmBudgetError, LlmUpstreamError, RunAbortedError } from '../errors';
+import { requestGroq } from './groq';
 
 export interface LlmBudget {
   used: number;
@@ -38,6 +39,8 @@ export interface LlmClientOptions {
 }
 
 const DEFAULT_MODEL = 'gemini-3.1-flash-lite';
+/** Used for the retry after a provider failure, so an overloaded primary model is not hit twice. */
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const GOOGLE_BASE = 'https://generativelanguage.googleapis.com';
 
 export function createGeminiLlm(options: LlmClientOptions): StructuredLlm {
@@ -57,6 +60,8 @@ export type CallArgs<T> = StructuredLlmRequest<T> & {
   budget: LlmBudget;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Base delay between provider retries; tests set 0. */
+  backoffMs?: number;
 };
 
 export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
@@ -64,12 +69,20 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
   // Wrapped so etch keeps its global receiver; calling it as a property throws 'Illegal invocation'.
   const doFetch: typeof fetch = args.fetchImpl ?? ((input, init) => fetch(input, init));
   const timeoutMs = args.timeoutMs ?? LLM_CALL_TIMEOUT_MS;
+  // A missing key cannot recover on retry.
+  if (!env.GEMINI_API_KEY) {
+    console.error(JSON.stringify({ event: 'llm_not_configured' }));
+    throw new LlmUpstreamError(null, 'network');
+  }
   let userPrompt = args.userPrompt;
   let lastFailure: 'parse' | 'upstream' = 'upstream';
   let lastUpstream: LlmUpstreamError | null = null;
   let lastSummary = '';
+  let upstreamFailures = 0;
+  let parseFailures = 0;
+  let provider: 'gemini' | 'groq' = 'gemini';
 
-  for (let attempt = 0; attempt <= MAX_RETRIES_PER_CALL; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     if (signal.aborted) throw new RunAbortedError();
     if (args.budget.used >= args.budget.max) throw new LlmBudgetError();
     args.budget.used++;
@@ -77,8 +90,7 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
     let text: string;
     const callStart = Date.now();
     try {
-      text = await requestGemini({
-        env,
+      const call = {
         doFetch,
         systemPrompt: args.systemPrompt,
         userPrompt,
@@ -91,7 +103,21 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
             attempt === 0 ? Math.min(timeoutMs, FIRST_ATTEMPT_TIMEOUT_MS) : timeoutMs,
           ),
         ]),
-      });
+      };
+      text =
+        provider === 'groq' && env.GROQ_API_KEY
+          ? await requestGroq({
+              ...call,
+              apiKey: env.GROQ_API_KEY,
+              ...(env.GROQ_MODEL ? { model: env.GROQ_MODEL } : {}),
+            })
+          : await requestGemini({
+              ...call,
+              env,
+              apiKey: env.GEMINI_API_KEY,
+              // Alternate models across provider failures: an overloaded model often recovers on the other.
+              useFallbackModel: lastFailure === 'upstream' && upstreamFailures % 2 === 1,
+            });
     } catch (err) {
       if (signal.aborted) throw new RunAbortedError();
       lastFailure = 'upstream';
@@ -103,17 +129,30 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
         JSON.stringify({
           event: 'llm_upstream_failure',
           agent,
+          provider,
           attempt,
           kind: lastUpstream.kind,
           status: lastUpstream.upstreamStatus,
         }),
       );
+      // Groq is the last resort: one failure there ends the call.
+      if (provider === 'groq') throw lastUpstream;
       // 4xx other than 429 will not improve on retry.
       const status = lastUpstream.upstreamStatus;
       if (status !== null && status >= 400 && status < 500 && status !== 429) throw lastUpstream;
-      // Rate limited: give the provider a moment before the single retry (abortable).
-      if (status === 429 && attempt < MAX_RETRIES_PER_CALL)
-        await pause(RATE_LIMIT_BACKOFF_MS, signal);
+      upstreamFailures++;
+      if (upstreamFailures > MAX_UPSTREAM_RETRIES) {
+        if (!env.GROQ_API_KEY) throw lastUpstream;
+        provider = 'groq';
+        console.log(JSON.stringify({ event: 'llm_failover', agent, to: 'groq' }));
+        continue;
+      }
+      // Give an overloaded or rate-limited provider a growing moment to recover (abortable).
+      const unit = args.backoffMs ?? BACKOFF_MS;
+      await pause(
+        unit * upstreamFailures * (status === 429 ? RATE_LIMIT_BACKOFF_FACTOR : 1),
+        signal,
+      );
       continue;
     }
 
@@ -122,6 +161,7 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
       JSON.stringify({
         event: 'llm_call',
         agent,
+        provider,
         attempt,
         ms: Date.now() - callStart,
         valid: parsed.ok,
@@ -138,14 +178,16 @@ export async function callStructuredLlm<T>(args: CallArgs<T>): Promise<T> {
         summary: parsed.summary.slice(0, 300),
       }),
     );
+    parseFailures++;
+    if (parseFailures > MAX_RETRIES_PER_CALL) throw new AgentOutputError(lastSummary, agent);
     userPrompt = `${args.userPrompt}\n\nYour previous reply was rejected: ${parsed.summary}\nReply again with ONLY the corrected JSON.`;
   }
-
-  if (lastFailure === 'parse') throw new AgentOutputError(lastSummary, agent);
-  throw lastUpstream ?? new LlmUpstreamError(null, 'network');
 }
 
-const RATE_LIMIT_BACKOFF_MS = 2_500;
+/** Provider failures (503, 429, timeouts) are usually short bursts, so they get more retries. */
+const MAX_UPSTREAM_RETRIES = 3;
+const BACKOFF_MS = 1_000;
+const RATE_LIMIT_BACKOFF_FACTOR = 2.5;
 const FIRST_ATTEMPT_TIMEOUT_MS = 40_000;
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
@@ -194,7 +236,9 @@ function stripFences(text: string): string {
 
 interface GeminiCall {
   env: Env;
+  apiKey: string;
   doFetch: typeof fetch;
+  useFallbackModel: boolean;
   systemPrompt: string;
   userPrompt: string;
   maxOutputTokens: number;
@@ -204,17 +248,13 @@ interface GeminiCall {
 
 async function requestGemini(call: GeminiCall): Promise<string> {
   const { env } = call;
-  if (!env.GEMINI_API_KEY) {
-    console.error(JSON.stringify({ event: 'llm_not_configured' }));
-    throw new LlmUpstreamError(null, 'network');
-  }
-  const model = env.GEMINI_MODEL || DEFAULT_MODEL;
+  const model = call.useFallbackModel ? FALLBACK_MODEL : env.GEMINI_MODEL || DEFAULT_MODEL;
   const base = (env.AI_GATEWAY_URL || GOOGLE_BASE).replace(/\/+$/, '');
   const url = `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const response = await call.doFetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': call.apiKey },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: call.systemPrompt }] },
       contents: [{ role: 'user', parts: [{ text: call.userPrompt }] }],

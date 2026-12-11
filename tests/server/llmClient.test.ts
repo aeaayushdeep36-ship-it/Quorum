@@ -33,6 +33,7 @@ function call(
     env,
     budget: createLlmBudget(),
     fetchImpl,
+    backoffMs: 0,
     ...extra,
   });
 }
@@ -133,12 +134,55 @@ describe('callStructuredLlm', () => {
     await expect(call(rate)).resolves.toEqual({ answer: 'ok' });
   });
 
-  it('throws LlmUpstreamError after two upstream failures', async () => {
+  it('retries on the fallback model after an upstream failure', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('overloaded', { status: 503 }))
+      .mockResolvedValueOnce(reply('{"answer":"ok"}'));
+    await expect(call(fetchImpl)).resolves.toEqual({ answer: 'ok' });
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('gemini-3.1-flash-lite');
+    expect(String(fetchImpl.mock.calls[1]?.[0])).toContain('gemini-3.5-flash-lite');
+  });
+  it('throws LlmUpstreamError after the initial call and three retries', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', { status: 500 }));
     await expect(call(fetchImpl)).rejects.toBeInstanceOf(LlmUpstreamError);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
+  describe('Groq fallback', () => {
+    const groqEnv = { GEMINI_API_KEY: SECRET, GROQ_API_KEY: 'groq-test-key' } as unknown as Env;
+    const groqReply = (text: string) =>
+      new Response(JSON.stringify({ choices: [{ message: { content: text } }] }), { status: 200 });
+    const routed = (groq: () => Response) =>
+      vi.fn<typeof fetch>(async (url) =>
+        String(url).includes('api.groq.com') ? groq() : new Response('', { status: 503 }),
+      );
+
+    it('falls over to Groq once Gemini has used its retries', async () => {
+      const fetchImpl = routed(() => groqReply('{"answer":"from groq"}'));
+      await expect(call(fetchImpl, { env: groqEnv })).resolves.toEqual({ answer: 'from groq' });
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+      const [url, init] = fetchImpl.mock.calls[4] as [string, RequestInit];
+      expect(url).toBe('https://api.groq.com/openai/v1/chat/completions');
+      expect((init.headers as Record<string, string>).Authorization).toBe('Bearer groq-test-key');
+      expect(JSON.parse(String(init.body)).response_format).toEqual({ type: 'json_object' });
+    });
+
+    it('does not call Groq when Gemini recovers', async () => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockResolvedValueOnce(reply('{"answer":"ok"}'));
+      await expect(call(fetchImpl, { env: groqEnv })).resolves.toEqual({ answer: 'ok' });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops after a single failed Groq attempt', async () => {
+      const fetchImpl = routed(() => new Response('', { status: 500 }));
+      await expect(call(fetchImpl, { env: groqEnv })).rejects.toBeInstanceOf(LlmUpstreamError);
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+    });
+  });
   it('does not retry client errors such as a rejected key', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', { status: 403 }));
     await expect(call(fetchImpl)).rejects.toMatchObject({ upstreamStatus: 403 });
@@ -153,7 +197,7 @@ describe('callStructuredLlm', () => {
         }),
     );
     await expect(call(fetchImpl, { timeoutMs: 20 })).rejects.toMatchObject({ kind: 'timeout' });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
   it('throws RunAbortedError without calling out when the signal is already aborted', async () => {
